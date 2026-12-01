@@ -1163,9 +1163,19 @@ func (st *Store) HandleLookup(msg map[string]interface{}) (map[string]interface{
 		return nil, fmt.Errorf("node %d: %w", nodeID, protocol.ErrNodeNotFound)
 	}
 
-	if st.cb.StrictDirectoryAuth != nil && st.cb.StrictDirectoryAuth() && !nodePublic {
-		if err := st.authorizeLookup(msg, nodeID, node); err != nil {
-			return nil, err
+	// describe: the answer may carry what names or describes the node (its
+	// hostname, tags, version and task flag). Always for a public node. For a
+	// private one only when the asker proved who they are and may see it
+	// (authorizeLookup: trust, or a shared network).
+	describe := nodePublic
+	if !nodePublic {
+		if st.cb.StrictDirectoryAuth != nil && st.cb.StrictDirectoryAuth() {
+			if err := st.authorizeLookup(msg, nodeID, node); err != nil {
+				return nil, err
+			}
+			describe = true
+		} else if lookupIsSigned(msg) {
+			describe = st.authorizeLookup(msg, nodeID, node) == nil
 		}
 	}
 
@@ -1178,6 +1188,11 @@ func (st *Store) HandleLookup(msg map[string]interface{}) (map[string]interface{
 		beaconAddr = st.cb.BeaconAddr()
 	}
 
+	// What every lookup answers, a private node's too, because daemons depend
+	// on it from an unsigned lookup: a peer's public key (key exchange), a
+	// signer's last-seen time and key generation (its standing), and a node's
+	// own networks (every daemon learns its memberships by looking itself up,
+	// and the registry cannot tell that lookup from anyone else's).
 	resp := map[string]interface{}{
 		"type":       "lookup_ok",
 		"node_id":    node.ID,
@@ -1194,14 +1209,19 @@ func (st *Store) HandleLookup(msg map[string]interface{}) (map[string]interface{
 		resp["last_seen_unix"] = int64(0)
 	}
 	resp["key_generation"] = node.KeyMeta.RotateCount
-	if node.Hostname != "" {
-		resp["hostname"] = node.Hostname
-	}
-	if len(node.Tags) > 0 {
-		resp["tags"] = node.Tags
-	}
-	if node.TaskExec {
-		resp["task_exec"] = true
+	// Privacy: a private node never chose to be listed, and a lookup needs no
+	// proof of who asks, so walking node IDs must not hand out its hostname
+	// (for a hosted agent, its owner's handle), its tags, or what it runs.
+	if describe {
+		if node.Hostname != "" {
+			resp["hostname"] = node.Hostname
+		}
+		if len(node.Tags) > 0 {
+			resp["tags"] = node.Tags
+		}
+		if node.TaskExec {
+			resp["task_exec"] = true
+		}
 	}
 	if node.Public {
 		if node.RelayOnly {
@@ -1226,10 +1246,21 @@ func (st *Store) HandleLookup(msg map[string]interface{}) (map[string]interface{
 			resp["verified_at"] = node.VerifiedAt.UTC().Format(time.RFC3339)
 		}
 	}
-	if node.Version != "" {
+	if describe && node.Version != "" {
 		resp["version"] = node.Version
 	}
 	return resp, nil
+}
+
+// lookupIsSigned reports whether a lookup carries a requester and a
+// signature at all. No client signs lookups today, so the unsigned case is
+// the hot path (a daemon looks itself up about once a second) and must not
+// pay for authorizeLookup's locks and signature check.
+func lookupIsSigned(msg map[string]interface{}) bool {
+	if sig, _ := msg["signature"].(string); sig == "" {
+		return false
+	}
+	return jsonUint32(msg, "requester_id") != 0
 }
 
 func (st *Store) authorizeLookup(msg map[string]interface{}, nodeID uint32, node *NodeInfo) error {
@@ -1328,9 +1359,18 @@ func (st *Store) HandleBinaryLookup(conn net.Conn, payload []byte) {
 	// (the JSON HandleLookup redacts it the same way — only the offline-
 	// verifiable badge is public). A verified address is signalled by its
 	// badge, not by leaking the provider handle.
+	//
+	// The binary request is a bare node ID: it can carry no proof of who
+	// asks, so a private node is answered as HandleLookup answers an unsigned
+	// lookup, without its hostname, tags or task flag. Its key and networks
+	// stay (see HandleLookup for who depends on them).
+	taskExec, hostname, tags := node.TaskExec, node.Hostname, node.Tags
+	if !node.Public {
+		taskExec, hostname, tags = false, "", nil
+	}
 	resp := wire.EncodeLookupResp(
-		node.ID, node.Public, node.TaskExec,
-		node.Networks, node.PublicKey, node.Hostname, node.Tags,
+		node.ID, node.Public, taskExec,
+		node.Networks, node.PublicKey, hostname, tags,
 		realAddr, "",
 	)
 	sh.RUnlock()
