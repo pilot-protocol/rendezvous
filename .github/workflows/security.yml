@@ -92,7 +92,7 @@ jobs:
           # with (scripts/deploy-rendezvous.sh; v0.2.9-beta.9-sec2 onward), so
           # stdlib findings match what runs. go.mod's go line stays at the
           # hub's 1.25.13 so pilotprotocol can still require this module.
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           cache: true
 
       - name: Run govulncheck
