@@ -23,7 +23,10 @@ func readWireFrame(t *testing.T, conn net.Conn) (byte, []byte) {
 	return msgType, payload
 }
 
-func TestHandleLookup_StrictOff_PrivateNodeFullyDisclosed(t *testing.T) {
+// Flag off, a private node is still answered to a lookup with no requester
+// (daemons depend on it: zz_private_lookup_fields_test.go), but no longer by
+// name: its hostname is for those who proved they may see it.
+func TestHandleLookup_StrictOff_PrivateNodeAnsweredWithoutItsName(t *testing.T) {
 	t.Parallel()
 	st := newTestStore(t)
 	id, err := crypto.GenerateIdentity()
@@ -39,15 +42,17 @@ func TestHandleLookup_StrictOff_PrivateNodeFullyDisclosed(t *testing.T) {
 
 	resp, err := st.HandleLookup(map[string]interface{}{"node_id": float64(42)})
 	if err != nil {
-		t.Fatalf("expected legacy behavior to disclose private node with no requester, got err: %v", err)
+		t.Fatalf("flag off, a private node must still be answered to a lookup with no requester, got err: %v", err)
 	}
-	if resp["hostname"] != "priv" {
-		t.Fatalf("expected hostname disclosed under flag-off, resp=%v", resp)
+	if resp["public_key"] != crypto.EncodePublicKey(id.PublicKey) {
+		t.Fatalf("the answer must carry the node's public key, resp=%v", resp)
+	}
+	if _, named := resp["hostname"]; named {
+		t.Fatalf("a private node's hostname must not be in an unsigned lookup, resp=%v", resp)
 	}
 	// main #90 redacts the raw external_id on the unauthenticated lookup path
-	// (privacy — only the offline-verifiable badge is public). Flag-off
-	// disclosure of the node is proven by the hostname above; external_id must
-	// stay redacted regardless of the strict flag.
+	// (privacy — only the offline-verifiable badge is public). It must stay
+	// redacted regardless of the strict flag.
 	if _, leaked := resp["external_id"]; leaked {
 		t.Fatalf("external_id must stay redacted on lookup even flag-off, resp=%v", resp)
 	}
